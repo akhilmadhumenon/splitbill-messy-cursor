@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from app.currency_utils import to_float
+from app.currency_utils import require_amount
 from app.db import get_group, insert_expense, list_expenses
 from app.exceptions import swallow
 from app.models import expense_payload
@@ -11,35 +11,42 @@ from app.settlement_engine import settle
 router = APIRouter()
 
 
-def _check_expense(payload, members):
-    if not isinstance(payload, dict):
-        raise ValueError("body")
-    payer = payload.get("payer")
-    if not isinstance(payer, str) or not payer.strip():
-        raise ValueError("payer")
-    payer = payer.strip()
-    if payer not in members:
-        raise ValueError("payer")
-    raw_amount = payload.get("amount")
-    amount = to_float(raw_amount)
-    if amount <= 0:
-        raise ValueError("amount")
-    description = payload.get("description") or ""
-    if not isinstance(description, str):
+def _description(payload):
+    if "description" not in payload or not isinstance(payload.get("description"), str):
         raise ValueError("description")
+    return payload["description"]
+
+
+def _known_person(person, members, seen):
+    if not isinstance(person, str) or person.strip() == "":
+        raise ValueError("participant")
+    if person not in members or person in seen:
+        raise ValueError("participant")
+    return person
+
+
+def _participants(payload, members):
+    if "participants" not in payload or payload.get("participants") is None:
+        return list(members)
     chosen = payload.get("participants")
-    if chosen is None:
-        chosen = list(members)
     if not isinstance(chosen, list) or len(chosen) == 0:
         raise ValueError("participants")
     cleaned = []
     for person in chosen:
-        if not isinstance(person, str) or person.strip() not in members:
-            raise ValueError("participant")
-        if person.strip() in cleaned:
-            raise ValueError("duplicate")
-        cleaned.append(person.strip())
-    return payer, f"{amount:.2f}", description.strip(), cleaned
+        cleaned.append(_known_person(person, members, cleaned))
+    return cleaned
+
+
+def _check_expense(payload, members):
+    if not isinstance(payload, dict):
+        raise ValueError("body")
+    payer = payload.get("payer")
+    if not isinstance(payer, str) or payer.strip() == "":
+        raise ValueError("payer")
+    if payer not in members:
+        raise ValueError("payer")
+    amount = require_amount(payload.get("amount"))
+    return payer, amount, _description(payload), _participants(payload, members)
 
 
 @router.post("/groups/{group_id}/expenses")
